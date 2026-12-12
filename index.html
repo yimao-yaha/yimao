@@ -7,6 +7,9 @@
 <link rel="icon" href="data:," />
 <title>手势圣诞树 · MAGIC CHRISTMAS</title>
 <!-- No external fonts/CDN: everything loads from this same site so it works without VPN. -->
+<link rel="prefetch" href="hands.js" />
+<link rel="prefetch" href="hands_solution_simd_wasm_bin.wasm" />
+<link rel="prefetch" href="hands_solution_packed_assets.data" />
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; }
@@ -918,6 +921,7 @@
   var video = document.getElementById("camVideo");
   var statusEl = document.getElementById("gestureStatus");
   var camOn = false, hands = null, camStream = null, sending = false;
+  var modelReady = false, modelPreloadPct = -1, firstResultAt = 0, camStartedAt = 0, loadWatchdog = null;
 
   function setStatus(main, sub) {
     statusEl.innerHTML = "";
@@ -934,6 +938,79 @@
       document.head.appendChild(s);
     });
   }
+
+  /* Preload the gesture model in the background as soon as the page opens,
+     so first-time visitors don't wait after tapping the camera button.
+     Files are fetched from this same site and cached by the browser. */
+  var MODEL_FILES = [
+    ["hands_solution_simd_wasm_bin.wasm", 6026259],
+    ["hands_solution_packed_assets.data", 4326731],
+    ["hands_solution_simd_wasm_bin.js", 276479],
+    ["hands_solution_packed_assets_loader.js", 8327],
+    ["hands.binarypb", 550]
+  ];
+  function fetchWithProgress(url, expected, onBytes) {
+    return fetch(url, { cache: "force-cache" }).then(function (resp) {
+      if (!resp.ok) throw new Error(url + " " + resp.status);
+      if (!resp.body || !resp.body.getReader) {
+        return resp.blob().then(function () { onBytes(expected); });
+      }
+      var reader = resp.body.getReader(), got = 0;
+      function step() {
+        return reader.read().then(function (r) {
+          if (r.done) { if (got < expected) onBytes(expected - got); return; }
+          got += r.value.length; onBytes(r.value.length);
+          return step();
+        });
+      }
+      return step();
+    });
+  }
+  function ensureHands() {
+    if (hands) return Promise.resolve(hands);
+    var lib = window.Hands ? Promise.resolve() : loadScript("hands.js");
+    return lib.then(function () {
+      hands = new window.Hands({ locateFile: function (file) { return file; } });
+      hands.setOptions({
+        maxNumHands: 1, modelComplexity: 0,
+        minDetectionConfidence: 0.5, minTrackingConfidence: 0.4
+      });
+      hands.onResults(onHandResults);
+      return hands;
+    });
+  }
+  function preloadModel() {
+    var total = MODEL_FILES.reduce(function (a, f) { return a + f[1]; }, 0);
+    var loaded = 0;
+    function progress(n) {
+      loaded += n;
+      var pct = Math.min(100, Math.round(loaded / total * 100));
+      if (pct !== modelPreloadPct) {
+        modelPreloadPct = pct;
+        if (!camOn) setStatus("手势模型预加载中 " + pct + "%",
+          "Preloading model · 先玩拖拽，加载好再开摄像头更快");
+      }
+    }
+    if (!camOn) setStatus("手势模型预加载中 0%",
+      "Preloading model · 先玩拖拽，加载好再开摄像头更快");
+    Promise.all(MODEL_FILES.map(function (f) {
+      return fetchWithProgress(f[0], f[1], progress).catch(function () { progress(f[1]); });
+    })).then(ensureHands).then(function (h) {
+      // warm up: one dummy frame forces model init while the user reads the page
+      var c = document.createElement("canvas"); c.width = 64; c.height = 64;
+      var ctx = c.getContext("2d"); ctx.fillStyle = "#123"; ctx.fillRect(0, 0, 64, 64);
+      return h.send({ image: c }).catch(function () {});
+    }).then(function () {
+      modelReady = true; modelPreloadPct = 100;
+      if (!camOn) setStatus("手势模型已就绪 ✓",
+        "Model ready · 点「开启摄像头手势」即可比划");
+    }).catch(function () {
+      if (!camOn) setStatus("手势待命",
+        "Gesture standby · 也可直接拖拽 / 滚轮玩");
+    });
+  }
+  if (window.requestIdleCallback) requestIdleCallback(preloadModel, { timeout: 2000 });
+  else setTimeout(preloadModel, 600);
 
   camBtn.addEventListener("click", function () {
     if (camOn) { stopCamera(); return; }
@@ -954,30 +1031,28 @@
       video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 60 } },
       audio: false
     });
-    var libPromise = window.Hands
-      ? Promise.resolve()
-      : loadScript("hands.js");
+    var libPromise = ensureHands();
 
     Promise.all([streamPromise, libPromise]).then(function (results) {
       camStream = results[0];
       video.srcObject = camStream;
       return video.play();
     }).then(function () {
-      hands = new window.Hands({
-        locateFile: function (file) {
-          return file;
-        }
-      });
-      hands.setOptions({
-        maxNumHands: 1, modelComplexity: 0,
-        minDetectionConfidence: 0.5, minTrackingConfidence: 0.4
-      });
-      hands.onResults(onHandResults);
       camOn = true;
+      camStartedAt = performance.now(); firstResultAt = 0;
+      if (loadWatchdog) clearTimeout(loadWatchdog);
+      loadWatchdog = setTimeout(function () {
+        if (camOn && !firstResultAt) {
+          setStatus("模型还在加载，网络有点慢…",
+            "Still loading · 再等一会儿，或连 Wi-Fi 后刷新重试");
+          toast("手势模型下载比较慢（首次约十几 MB）。请再等一会儿，骨骼线出现就能比划；如果超过一分钟还没好，连 Wi-Fi 刷新页面再试。", 6000);
+        }
+      }, 25000);
       camBox.classList.add("on");
       camBtn.disabled = false;
       camBtn.textContent = "关闭摄像头";
-      setStatus("手势模型加载中，稍等几秒…", "Loading model · 出现骨骼线就可以比划了");
+      setStatus(modelReady ? "把手举到镜头前试试" : "手势模型加载中" + (modelPreloadPct >= 0 ? " " + modelPreloadPct + "%" : "，稍等几秒…"),
+        modelReady ? "Show your hand · 张开手掌扩散，握拳聚拢" : "Loading model · 出现骨骼线就可以比划了");
       toast("摄像头已开启，画面只在本地处理。张开手掌让圣诞树扩散成星系，握拳聚拢回来。");
       pumpFrames();
     }).catch(function (err) {
@@ -1188,6 +1263,7 @@
   var smoothedMapped = null;  // smoothed openness → expansion mapping
 
   function onHandResults(results) {
+    if (!firstResultAt) { firstResultAt = performance.now(); modelReady = true; }
     if (!camOn) return;
     var now = performance.now();
     sampleBrightness(now);
