@@ -6,9 +6,7 @@
 <meta name="color-scheme" content="dark" />
 <link rel="icon" href="data:," />
 <title>手势圣诞树 · MAGIC CHRISTMAS</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,700;1,500&family=Cormorant+Garamond:ital@0;1&display=swap" rel="stylesheet" />
+<!-- No external fonts/CDN: everything loads from this same site so it works without VPN. -->
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; }
@@ -958,7 +956,7 @@
     });
     var libPromise = window.Hands
       ? Promise.resolve()
-      : loadScript("https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js");
+      : loadScript("hands.js");
 
     Promise.all([streamPromise, libPromise]).then(function (results) {
       camStream = results[0];
@@ -967,7 +965,7 @@
     }).then(function () {
       hands = new window.Hands({
         locateFile: function (file) {
-          return "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/" + file;
+          return file;
         }
       });
       hands.setOptions({
@@ -979,7 +977,7 @@
       camBox.classList.add("on");
       camBtn.disabled = false;
       camBtn.textContent = "关闭摄像头";
-      setStatus("把手举到镜头前试试", "Show your hand · 张开手掌扩散，握拳聚拢");
+      setStatus("手势模型加载中，稍等几秒…", "Loading model · 出现骨骼线就可以比划了");
       toast("摄像头已开启，画面只在本地处理。张开手掌让圣诞树扩散成星系，握拳聚拢回来。");
       pumpFrames();
     }).catch(function (err) {
